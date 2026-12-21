@@ -1,0 +1,12 @@
+{
+  "name": "lz4_flex-rattle",
+  "version": "0.1.0",
+  "description": "Use raw LZ4 blocks in Rattle with bounded decoding and a machine-checked round-trip contract.",
+  "author": {
+    "name": "jiayaoqijia",
+    "url": "https://github.com/jiayaoqijia"
+  },
+  "license": "GPL-3.0-only",
+  "homepage": "https://github.com/jiayaoqijia/lz4_flex-rattle",
+  "repository": "https://github.com/jiayaoqijia/lz4_flex-rattle"
+}

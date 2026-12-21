@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 112 112" role="img" aria-labelledby="title">
+  <title id="title">LZ4 block with an overlapping copy</title>
+  <rect width="112" height="112" rx="24" fill="#14213d"/>
+  <g fill="#81aaff">
+    <rect x="15" y="45" width="16" height="22" rx="4"/>
+    <rect x="37" y="45" width="16" height="22" rx="4"/>
+  </g>
+  <g fill="#60e3b0">
+    <rect x="59" y="45" width="16" height="22" rx="4"/>
+    <rect x="81" y="45" width="16" height="22" rx="4"/>
+  </g>
+  <g fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-width="5">
+    <path d="M23 35V25H67V35M60 29L67 36L74 29" stroke="#81aaff"/>
+    <path d="M45 77V87H89V77M82 83L89 76L96 83" stroke="#60e3b0"/>
+  </g>
+</svg>

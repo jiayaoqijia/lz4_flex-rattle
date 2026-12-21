@@ -1,0 +1,15 @@
+{
+  "name": "lz4_flex-rattle",
+  "owner": {
+    "name": "jiayaoqijia",
+    "url": "https://github.com/jiayaoqijia"
+  },
+  "description": "Use raw LZ4 blocks in Rattle with bounded decoding and a machine-checked round-trip contract.",
+  "plugins": [
+    {
+      "name": "lz4_flex-rattle",
+      "source": "./",
+      "description": "Use raw LZ4 blocks in Rattle with bounded decoding and a machine-checked round-trip contract."
+    }
+  ]
+}
