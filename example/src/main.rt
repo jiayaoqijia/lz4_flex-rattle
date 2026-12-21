@@ -1,0 +1,28 @@
+// Copyright 2026 The lz4_flex-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+#![targets("x86_64-linux")]
+
+use lz4_flex::{DecompressError, compress, decompress};
+
+/// The caller needs no assumptions about the data.
+#[total]
+pub fn restore(input: &[u8]) -> Result<Vec<u8>, DecompressError>
+    ensures { result ≡ Ok input.now }
+{
+    let packed = compress(input);
+    decompress(packed.as_slice(), input.len())
+}
+
+#[unconfined]
+fn main() {
+    let line = b"red blue red blue red blue red blue green";
+    let packed = compress(line);
+    match restore(line) {
+        Ok(decoded) => {
+            assert!(decoded.as_slice() == line);
+            println!("{} bytes to {} and back", line.len(), packed.len());
+        }
+        Err(_) => panic!("round trip failed"),
+    }
+}

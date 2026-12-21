@@ -1,0 +1,60 @@
+-- Copyright 2026 The lz4_flex-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
+
+use Rattle.lz4_flex.crate.given {𝓁} as asked_for
+from Rattle.lz4_flex.specs use Prefix, copied, extension, block, decompress as decode
+from RattleGenerated.Prelude use drop, length, take, ◌++◌, ◌/◌, ◌+◌, ◌-◌, ◌≡◌, ◌≤◌
+
+from native.List use replicate
+
+abbrev pub read_size : asked_for.read_size-given
+read_size = record {
+  loop-used = λ now.
+    (now.n ≤ now.limit) × (now.used ≤ length now.bytes.now)
+    × (extension now.limit now.n now.used (drop now.used now.bytes.now)
+       ≡ extension now.limit (now.base + now.nibble) 0 now.bytes.now);
+  loop-used-measure = λ now. length now.bytes - now.used;
+}
+
+abbrev pub copy_match : asked_for.copy_match-given
+copy_match = record {
+  loop-i = λ now.
+    (now.i ≤ now.count) × (length now.out.old ≡ length now.args.out.old + now.i)
+    × (now.out.old ≡ copied now.i now.distance now.args.out.old);
+  loop-i-measure = λ now. now.count - now.i;
+}
+
+abbrev pub decompress : asked_for.decompress-given
+decompress = record {
+  loop-pos = λ now.
+    (now.pos ≤ length now.input.now) × (length now.input.now - now.pos ≤ now.fuel)
+    × (length now.out ≤ now.min_uncompressed_size)
+    × (block now.fuel now.min_uncompressed_size (drop now.pos now.input.now) now.out
+       ≡ decode now.input.now now.min_uncompressed_size);
+  loop-pos-measure = λ now. length now.input - now.pos;
+}
+
+abbrev pub write_extra : asked_for.write_extra-given
+write_extra = record {
+  loop-i = λ now. (now.i ≤ now.n / 255) × (now.out.old ≡ now.args.out.old ++ replicate now.i 255);
+  loop-i-measure = λ now. now.n / 255 - now.i;
+}
+
+abbrev pub match_length : asked_for.match_length-given
+match_length = record {
+  loop-i = λ now.
+     (now.start + now.i + 5 ≤ length now.input.now)
+     × (copied now.i now.distance (take now.start now.input.now) ≡ take (now.start + now.i) now.input.now);
+  loop-i-measure = λ now. length now.input - now.i;
+}
+
+abbrev pub compress : asked_for.compress-given
+compress = record {
+  loop-pos = λ now.
+     (now.anchor ≤ now.pos) × (now.pos ≤ length now.input.now) × (length now.table ≡ 4096)
+     × Prefix (take now.anchor now.input.now) now.out;
+  loop-pos-measure = λ now. length now.input - now.pos;
+}

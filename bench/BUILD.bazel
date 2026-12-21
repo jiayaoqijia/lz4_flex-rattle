@@ -1,0 +1,10 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+
+rattle_binary(
+    name = "bench",
+    deps = [
+        "@rattle//library/std",
+        "//lz4_flex:lz4_flex",
+    ],
+    o3 = True,
+)

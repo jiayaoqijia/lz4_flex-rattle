@@ -1,0 +1,7 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+rattle_library(
+    name = "lz4_flex",
+    visibility = ["//visibility:public"],
+    deps = ["@rattle//library/std"],
+)

@@ -1,0 +1,134 @@
+-- Copyright 2026 The lz4_flex-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, drop, eqb, false, leb, length, ltb, min, refl, take,
+    true, ℕ, ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌<◌
+from native.List use
+    get_or, replicate, length-replicate, length-append, take_left, drop_left, take-length,
+    drop_of_length-le, lengths, length-drop
+from std.List use append_assoc, append-nil
+from std.Path use ap, sym, ◌∙◌
+from Rattle.lz4_flex.specs use
+    copied, extension, size, sequence, block, after_literals, extra_bytes, literal_part, Encodes, Step, Prefix, Finishes, match_bytes, low_code
+
+-- The extension for q * 255 + r is q copies of 255 followed by the remainder r.
+pub reads : (q r cap start used : ℕ) (tail : List ℕ)
+    → r < 255 → start + q * 255 + r ≤ cap
+    → extension cap start used (replicate q 255 ++ (r ∷ tail))
+      ≡ Some (start + q * 255 + r, used + q + 1)
+unfolding replicate
+reads zero r cap start used tail small fits = grind
+reads (suc q) r cap start used tail small fits =
+    let next = reads q r cap (start + 255) (suc used) tail small (omega fits) in
+    grind (next, fits)
+
+pub reads-extra : (n cap start : ℕ) (tail : List ℕ) → start + n ≤ cap
+    → extension cap start 0 (extra_bytes n ++ tail) ≡ Some (start + n, length (extra_bytes n))
+reads-extra n cap start tail fits =
+    grind (lengths, append_assoc, reads (n / 255) (n % 255) cap start 0 tail omega (omega fits))
+
+-- The bytes of a literal run followed by a specified continuation.
+abbrev pub continue_with : (fuel cap : ℕ) → Option Step → Option (List ℕ)
+continue_with _ _ None = None
+continue_with fuel cap (Some step) = cond step.0 (Some step.2) (block fuel cap step.1 step.2)
+
+pub literal-short : (fuel cap low : ℕ) (xs out tail : List ℕ)
+    → low ≤ 15 → length out + length xs ≤ cap → length xs < 15
+    → block (suc fuel) cap ((length xs * 16 + low) ∷ (xs ++ tail)) out
+      ≡ continue_with fuel cap (after_literals cap low tail (out ++ xs))
+unfolding block
+literal-short fuel cap low xs out tail bounded fits short =
+    let read : size (cap - length out) 0 ((length xs * 16 + low) / 16) (xs ++ tail)
+               ≡ Some (length xs, 0) = grind in
+    let ok : leb (length xs) (length (xs ++ tail)) ≡ true = grind lengths in
+    let field : (length xs * 16 + low) % 16 ≡ low = omega in
+    rw (read, ok, take_left xs tail, drop_left xs tail, field) refl
+
+pub literal-long : (fuel cap low : ℕ) (xs out tail : List ℕ)
+    → low ≤ 15 → length out + length xs ≤ cap → 15 ≤ length xs
+    → block (suc fuel) cap ((240 + low) ∷ (extra_bytes (length xs - 15) ++ (xs ++ tail))) out
+      ≡ continue_with fuel cap (after_literals cap low tail (out ++ xs))
+unfolding block
+literal-long fuel cap low xs out tail bounded fits long =
+    let ext = extra_bytes (length xs - 15) in
+    let read : size (cap - length out) 0 ((240 + low) / 16) (ext ++ (xs ++ tail))
+               ≡ Some (length xs, length ext) =
+          grind (reads-extra (length xs - 15) (cap - length out) 15 (xs ++ tail) (omega (long, fits))) in
+    let ok : leb (length xs) (length (xs ++ tail)) ≡ true = grind lengths in
+    let field : (240 + low) % 16 ≡ low = omega in
+    rw (read, drop_left ext (xs ++ tail), ok, take_left xs tail, drop_left xs tail, field) refl
+
+pub literal-read : (fuel cap low : ℕ) (xs out tail : List ℕ)
+    → low ≤ 15 → length out + length xs ≤ cap
+    → block (suc fuel) cap (literal_part xs low ++ tail) out
+      ≡ continue_with fuel cap (after_literals cap low tail (out ++ xs))
+literal-read fuel cap low xs out tail bounded fits =
+    grind (append_assoc, literal-short fuel cap low xs out tail bounded fits,
+           literal-long fuel cap low xs out tail bounded fits)
+
+pub final : (fuel cap : ℕ) (xs out : List ℕ) → length out + length xs ≤ cap
+    → block (suc fuel) cap (literal_part xs 0) out ≡ Some (out ++ xs)
+final fuel cap xs out fits = grind (append-nil, literal-read fuel cap 0 xs out [] omega fits)
+
+pub low-small : (count : ℕ) → low_code count ≤ 15
+low-small count = grind
+
+pub reads-match : (limit count distance : ℕ) (out tail : List ℕ)
+    → 4 ≤ count → 1 ≤ distance → distance ≤ 65535 → distance ≤ length out → length out + count ≤ limit
+    → after_literals limit (low_code count) (match_bytes count distance ++ tail) out
+       ≡ Some (false, tail, copied count distance out)
+reads-match limit count distance out tail enough nz bounded back fits =
+    let rem = count - 19 in
+    let enc = cond (ltb count 19) [] (extra_bytes rem) in
+    let read : size (limit - length out) 4 (low_code count) (enc ++ tail)
+                 ≡ Some (count, length enc) =
+        grind (reads-extra rem (limit - length out) 19 tail) in
+    let offset : distance % 256 + 256 * (distance / 256) ≡ distance = omega in
+    rw (read, drop_left enc tail) (grind (lengths, offset))
+
+pub copied-length : (n d : ℕ) (out : List ℕ) → length (copied n d out) ≡ length out + n
+copied-length zero d out = omega
+copied-length (suc n) d out = grind (lengths, copied-length n d out)
+
+pub part-positive : (xs : List ℕ) (low : ℕ) → 0 < length (literal_part xs low)
+part-positive xs low = grind lengths
+
+pub add-match : (xs bytes lits : List ℕ) (count distance : ℕ)
+    → Prefix xs bytes → 4 ≤ count → 1 ≤ distance → distance ≤ 65535 → distance ≤ length (xs ++ lits)
+    → Prefix (copied count distance (xs ++ lits))
+       ((bytes ++ literal_part lits (low_code count)) ++ match_bytes count distance)
+add-match xs bytes lits count distance pre enough nz bounded back limit tail answer fits done =
+    let label = low_code count in
+    let rest = match_bytes count distance ++ tail in
+    let within : length (xs ++ lits) + count ≤ limit =
+        omega (fits, copied-length count distance (xs ++ lits)) in
+    let right = reads-match limit count distance (xs ++ lits) tail enough nz bounded back within in
+    let progress = part-positive lits label in
+    let more : Finishes limit (literal_part lits label ++ rest) xs answer =
+        λ fuel room. go fuel room in
+    rw (append_assoc, append_assoc) (pre limit (literal_part lits label ++ rest) answer
+        (omega (within, length-append xs lits)) more)
+  where
+    go : (fuel : ℕ) →
+      length (literal_part lits (low_code count) ++ (match_bytes count distance ++ tail)) ≤ fuel →
+      block fuel limit (literal_part lits (low_code count) ++ (match_bytes count distance ++ tail)) xs ≡ Some answer
+    go zero room = absurd (omega (room, lengths, part-positive lits (low_code count)))
+    go (suc k) room =
+      let cap : length (xs ++ lits) + count ≤ limit =
+          omega (fits, copied-length count distance (xs ++ lits)) in
+      let step = literal-read k limit (low_code count) lits xs (match_bytes count distance ++ tail)
+          (low-small count) (omega (cap, length-append xs lits)) in
+      let action = reads-match limit count distance (xs ++ lits) tail enough nz bounded back cap in
+      step ∙ rw action (done k (omega (room, lengths, part-positive lits (low_code count))))
+
+pub finish : (xs bytes lits : List ℕ) → Prefix xs bytes →
+    Encodes (xs ++ lits) (bytes ++ literal_part lits 0)
+finish xs bytes lits pre cap fits =
+    pre cap (literal_part lits 0) (xs ++ lits) (omega (fits, length-append xs lits))
+        go (length (bytes ++ literal_part lits 0)) omega
+  where
+    go : Finishes cap (literal_part lits 0) xs (xs ++ lits)
+    go zero room = absurd (omega (room, part-positive lits 0))
+    go (suc k) room = final k cap lits xs (omega (fits, length-append xs lits))

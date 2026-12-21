@@ -1,0 +1,79 @@
+-- Copyright 2026 The lz4_flex-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next
+from native.List use replicate, replicate-append-replicate, drop-drop, drop_of_length-le, get_elem?-eq-get_or, lengths
+from std.List use append-nil, append_assoc
+from Rattle.lz4_flex.specs use block, sequence, Step, Prefix, Encodes, copied, literal_part, low_code, match_bytes
+from Rattle.lz4_flex.specs.Lemmas use finish, add-match
+from Rattle.lz4_flex.crate.needs use
+    compress-loop-pos-preserved-goal, compress-returns-clause-roundtrip-goal, match_length-loop-i-preserved-goal
+from native.List use take-add, take-suc, drop-take, take-append-drop, length-take_of_le, get_or-take
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, drop, false, take, length, refl, true, ℕ,
+    ◌++◌, ◌+◌, ◌-◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≤◌
+from native.List use get_elem?
+from std.Path use ap, sym, ◌∙◌
+
+pub block-end : (fuel cap : ℕ) (out : List ℕ) → block fuel cap [] out ≡ None
+unfolding block
+block-end zero _ _ = refl
+block-end (suc _) _ _ = refl
+
+pub block-step : (fuel cap tag : ℕ) (rest out : List ℕ) → 0 < fuel →
+    block fuel cap (tag ∷ rest) out ≡
+      elim (sequence cap tag rest out) [
+        None ↦ None
+      | Some step ↦ cond step.0 (Some step.2) (block (fuel - 1) cap step.1 step.2) ]
+unfolding block
+block-step zero _ _ _ _ h = absurd omega
+block-step (suc k) cap tag rest out h =
+    let reduce : suc k - 1 ≡ k = omega in rw reduce refl
+
+pub duplicate : (n b : ℕ) → replicate n b ++ [ b ] ≡ replicate (n + 1) b
+unfolding replicate
+duplicate n b = replicate-append-replicate n 1 b
+
+pub ruleset default_tactic = (auto, duplicate, drop-drop, append-nil, append_assoc, drop_next, drop_of_length-le, get_elem?-eq-get_or, block-end, block-step)
+
+pub match_length-loop-i-preserved {𝓁} : match_length-loop-i-preserved-goal {𝓁}
+match_length-loop-i-preserved known =
+    let now = known.args.start + known.loop-i.i in
+    let input = known.args.input.now in
+    let dist = known.args.distance in
+    grind (auto, get_elem?-eq-get_or, take-suc input now 0,
+        length-take_of_le now input, get_or-take now input (now - dist) 0)
+
+pub join : (xs : List ℕ) (a p : ℕ) → a ≤ p →
+    take a xs ++ take (p - a) (drop a xs) ≡ take p xs
+join xs a p before = sym (take-add a (p - a) xs) ∙ ap (λ i. take i xs) (omega before)
+
+pub compress-loop-pos-preserved {𝓁} : compress-loop-pos-preserved-goal {𝓁}
+compress-loop-pos-preserved known =
+    let cur = known.loop-pos in
+    let input = known.args.input.now in
+    let part = known.index.result.now in
+    let d = known.distance.result in
+    let n = known.match_length-count.result in
+    let inv = known.loop-pos.invariant in
+    let pieces : take cur.anchor input ++ part ≡ take cur.pos input =
+        grind (auto, drop-take, join input cur.anchor cur.pos inv.0) in
+    let back : d ≤ length (take cur.anchor input ++ part) =
+        grind (auto, pieces, lengths) in
+    let follows = add-match (take cur.anchor input) cur.out part n d inv.3
+         known.if-count-ge4.is (grind auto) (grind auto) back in
+    (omega, grind auto, grind auto, rw (known.pos.is, known.emit.ensures.value)
+        (rw (pieces, known.match_length-count.ensures.repeats) at follows))
+
+pub compress-returns-clause-roundtrip {𝓁} : compress-returns-clause-roundtrip-goal {𝓁}
+compress-returns-clause-roundtrip known =
+    let cur = known.loop-pos in
+    let input = known.args.input.now in
+    let done = finish (take cur.anchor input) cur.out (drop cur.anchor input) cur.invariant.3 in
+    let same : known.index-2.result.now ≡ drop cur.anchor input = grind auto in
+    rw (known.literals.ensures.value, same) (rw (take-append-drop cur.anchor input) at done)

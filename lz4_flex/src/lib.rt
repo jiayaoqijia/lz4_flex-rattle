@@ -1,0 +1,226 @@
+// Copyright 2026 The lz4_flex-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Independent raw LZ4 blocks.
+#![targets("x86_64-linux")]
+#![total]
+
+fn read_size(bytes: &[u8], limit: usize, base: usize, nibble: usize) -> Option<(usize, usize)>
+    requires { (base ≤ 4) × (nibble ≤ 15) }
+    ensures { result ≡ specs.size limit base nibble bytes.now }
+    ensures bounds { (v : ℕ × ℕ) → result ≡ Some v → (v.0 ≤ limit) × (v.1 ≤ length bytes.now) }
+{
+    let mut n = base + nibble;
+    if n > limit {
+        return None;
+    }
+    if nibble != 15 {
+        return Some((n, 0));
+    }
+    let mut used = 0;
+    while used < bytes.len() {
+        let b = bytes[used] as usize;
+        if b > limit - n {
+            return None;
+        }
+        n += b;
+        used += 1;
+        if b != 255 {
+            return Some((n, used));
+        }
+    }
+    None
+}
+
+fn copy_match(out: &mut Vec<u8>, distance: usize, count: usize)
+    requires { (1 ≤ distance) × (distance ≤ length out.old) }
+    ensures { out.new ≡ specs.copied count distance out.old }
+    ensures len { length out.new ≡ length out.old + count }
+{
+    let mut i = 0;
+    while i < count {
+        let value = out[out.len() - distance];
+        out.push(value);
+        i += 1;
+    }
+}
+
+/// Error categories for raw blocks. A length that exceeds the remaining
+/// output budget is rejected before allocating or copying that run.
+#[derive(Clone, Debug, Drop, PartialEq)]
+pub enum DecompressError {
+    ExpectedAnotherByte,
+    LiteralOutOfBounds,
+    OffsetZero,
+    OffsetOutOfBounds,
+    InvalidLength,
+}
+
+use DecompressError::{ExpectedAnotherByte, InvalidLength, LiteralOutOfBounds, OffsetOutOfBounds, OffsetZero};
+
+/// A sequence returns the number of bytes consumed after the token, and
+/// whether it ended the block. The final token's low nibble is ignored.
+fn sequence(out: &mut Vec<u8>, limit: usize, token: u8, bytes: &[u8])
+    -> Result<(bool, usize), DecompressError>
+    requires { length out.old ≤ limit }
+    ensures success {
+        (p : Bool × ℕ) → result ≡ Ok p →
+            (specs.sequence limit token bytes.now out.old ≡ Some (p.0, drop p.1 bytes.now, out.new))
+            × (p.1 ≤ length bytes.now) × (length out.new ≤ limit)
+    }
+    ensures failure { (e : types.DecompressError) → result ≡ Err e → specs.sequence limit token bytes.now out.old ≡ None }
+{
+    let (n, used) = match read_size(bytes, limit - out.len(), 0, token as usize / 16) {
+        None => return Err(InvalidLength),
+        Some(pair) => pair,
+    };
+    let rest = bytes.split_at(used).1;
+    if n > rest.len() {
+        return Err(LiteralOutOfBounds);
+    }
+    let (literals, after) = rest.split_at(n);
+    out.extend_from_slice(literals);
+    if after.is_empty() {
+        return Ok((true, used + n));
+    }
+    if after.len() < 2 {
+        return Err(ExpectedAnotherByte);
+    }
+    let distance = after[0] as usize + 256 * after[1] as usize;
+    if distance == 0 {
+        return Err(OffsetZero);
+    }
+    if distance > out.len() {
+        return Err(OffsetOutOfBounds);
+    }
+    let more = after.split_at(2).1;
+    let (count, extra) = match read_size(more, limit - out.len(), 4, token as usize % 16) {
+        None => return Err(InvalidLength),
+        Some(pair) => pair,
+    };
+    copy_match(out, distance, count);
+    Ok((false, used + n + 2 + extra))
+}
+
+/// Decode one independent raw block. The size argument is an upper bound.
+/// Truncated data, impossible offsets and excessive output are errors.
+pub fn decompress(input: &[u8], min_uncompressed_size: usize) -> Result<Vec<u8>, DecompressError>
+    ensures success {
+        (bytes : List ℕ) → result ≡ Ok bytes →
+          (specs.decompress input.now min_uncompressed_size ≡ Some bytes) × (length bytes ≤ min_uncompressed_size)
+    }
+    ensures failure {
+        (e : types.DecompressError) → result ≡ Err e → specs.decompress input.now min_uncompressed_size ≡ None
+    }
+{
+    let mut out = Vec::new();
+    let mut pos = 0;
+    let mut fuel = input.len();
+    while pos < input.len() {
+        let token = input[pos];
+        let tail = input.split_at(pos + 1).1;
+        match sequence(&mut out, min_uncompressed_size, token, tail) {
+            Err(e) => return Err(e),
+            Ok((last, used)) => {
+                if last {
+                    return Ok(out);
+                }
+                pos += 1 + used;
+                fuel -= 1;
+            }
+        }
+    }
+    Err(ExpectedAnotherByte)
+}
+
+/// Write the continuation for a saturated length nibble. The final byte
+/// is always present, including when the residual length is zero.
+fn write_extra(out: &mut Vec<u8>, n: usize)
+    ensures { out.new ≡ out.old ++ specs.extra_bytes n }
+{
+    let mut i = 0;
+    while i < n / 255 {
+        out.push(255);
+        i += 1;
+    }
+    out.push((n % 255) as u8);
+}
+
+fn literals(out: &mut Vec<u8>, xs: &[u8], low: usize)
+    requires { low ≤ 15 }
+    ensures { out.new ≡ out.old ++ specs.literal_part xs.now low }
+{
+    if xs.len() < 15 {
+        out.push((xs.len() * 16 + low) as u8);
+    } else {
+        out.push((240 + low) as u8);
+        write_extra(out, xs.len() - 15);
+    }
+    out.extend_from_slice(xs);
+}
+
+/// Count matching bytes, leaving at least five raw bytes for the final
+/// literals. The source index may advance into the match itself.
+fn match_length(input: &[u8], start: usize, distance: usize) -> usize
+    requires { (1 ≤ distance) × (distance ≤ start) × (start + 5 ≤ length input.now) }
+    ensures fits { start + result + 5 ≤ length input.now }
+    ensures repeats { specs.copied result distance (take start input.now) ≡ take (start + result) input.now }
+{
+    let mut i = 0;
+    while i < input.len() - 5 - start {
+        if input[start + i] != input[start + i - distance] {
+            return i;
+        }
+        i += 1;
+    }
+    i
+}
+
+fn emit(out: &mut Vec<u8>, xs: &[u8], distance: usize, count: usize)
+    requires { (4 ≤ count) × (1 ≤ distance) × (distance ≤ 65535) }
+    ensures { out.new ≡ (out.old ++ specs.literal_part xs.now (specs.low_code count)) ++ specs.match_bytes count distance }
+{
+    let low = if count < 19 { count - 4 } else { 15 };
+    literals(out, xs, low);
+    out.push((distance % 256) as u8);
+    out.push((distance / 256) as u8);
+    if count >= 19 {
+        write_extra(out, count - 19);
+    }
+}
+
+/// Compress an independent block. The latest position at a two-byte key
+/// is a candidate only. Verify all matching bytes before emitting a copy.
+pub fn compress(input: &[u8]) -> Vec<u8>
+    ensures roundtrip { specs.Encodes input.now result }
+{
+    let mut out = Vec::new();
+    let mut table: Vec<usize> = vec![0; 4096];
+    let mut pos = 0;
+    let mut anchor = 0;
+    while pos < input.len() {
+        if input.len() - pos < 12 {
+            break;
+        }
+        let key = input[pos] as usize * 16 + input[pos + 1] as usize % 16;
+        let prev = table[key];
+        table[key] = pos;
+        if prev < pos && pos - prev <= 65535 {
+            let distance = pos - prev;
+            let count = match_length(input, pos, distance);
+            if count >= 4 {
+                emit(&mut out, &input[anchor..pos], distance, count);
+                pos += count;
+                anchor = pos;
+                continue;
+            }
+        }
+        pos += 1;
+    }
+    literals(&mut out, &input[anchor..], 0);
+    out
+}
+
+pub mod block {
+    pub use crate::{DecompressError, compress, decompress};
+}

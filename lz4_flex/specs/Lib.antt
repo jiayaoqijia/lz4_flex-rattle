@@ -1,0 +1,102 @@
+-- Copyright 2026 The lz4_flex-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+pub mod Lemmas
+
+-- LZ4 block format, "Compressed block format", from lz4/lz4 doc/lz4_Block_format.md.
+-- Bytes are natural numbers in 0..255. The caller supplies an output byte budget.
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, drop, eqb, false, leb, length, ltb, min, take,
+    true, ℕ, ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌∷◌, ◌≡◌, ◌≤◌
+from native.List use get_or, replicate
+
+-- A nibble of 15 introduces an extension. Each 255 demands another byte, even for exact multiples.
+-- n includes the four-byte minimum for a match. used counts only extension bytes.
+abbrev pub extension : (limit n used : ℕ) → List ℕ → Option (ℕ × ℕ)
+extension _ _ _ [] = None
+extension limit n used (b ∷ rest) =
+    cond (leb (n + b) limit)
+        (cond (eqb b 255) (extension limit (n + b) (suc used) rest) (Some (n + b, suc used)))
+        None
+
+abbrev pub size : (limit base nibble : ℕ) → List ℕ → Option (ℕ × ℕ)
+size limit base nibble bytes =
+    cond (leb (base + nibble) limit)
+        (cond (eqb nibble 15) (extension limit (base + nibble) 0 bytes) (Some (base + nibble, 0)))
+        None
+
+-- Match bytes are read from the growing output. In particular, distance one repeats the last byte.
+abbrev pub copied : (count distance : ℕ) → List ℕ → List ℕ
+copied zero _ out = out
+copied (suc count) distance out =
+    let prefix = copied count distance out in
+    prefix ++ [ get_or prefix (length prefix - distance) 0 ]
+
+-- A sequence either finishes the block after the literals or consumes an offset and a match.
+-- The first result component says whether the sequence is final.
+abbrev pub Step : Type 0
+Step = Bool × List ℕ × List ℕ
+
+abbrev pub after_literals : (limit low : ℕ) (bytes out : List ℕ) → Option Step
+after_literals limit low bytes out =
+    cond (eqb (length bytes) 0) (Some (true, [], out))
+    (cond (ltb (length bytes) 2) None
+      (let distance = get_or bytes 0 0 + 256 * get_or bytes 1 0 in
+       let more = drop 2 bytes in
+       cond (leb 1 distance && leb distance (length out))
+         (elim (size (limit - length out) 4 low more) [
+           None ↦ None
+         | Some m ↦ Some (false, drop m.1 more, copied m.0 distance out) ]) None))
+
+abbrev pub sequence : (limit token : ℕ) (bytes out : List ℕ) → Option Step
+sequence limit token bytes out =
+    elim (size (limit - length out) 0 (token / 16) bytes) [
+      None ↦ None
+    | Some n ↦ let rest = drop n.1 bytes in
+        cond (leb n.0 (length rest))
+          (after_literals limit (token % 16) (drop n.0 rest) (out ++ take n.0 rest)) None ]
+
+-- A token consumes at least one byte, so the compressed length suffices as fuel.
+unfoldable pub block : (fuel limit : ℕ) (bytes out : List ℕ) → Option (List ℕ)
+block zero _ _ _ = None
+block (suc _) _ [] _ = None
+block (suc fuel) limit (token ∷ rest) out =
+    elim (sequence limit token rest out) [
+      None ↦ None
+    | Some step ↦ cond step.0 (Some step.2) (block fuel limit step.1 step.2) ]
+
+abbrev pub decompress : List ℕ → ℕ → Option (List ℕ)
+decompress bytes limit = block (length bytes) limit bytes []
+
+-- The last sequence contains only literals. Its low nibble is zero.
+abbrev pub extra_bytes : ℕ → List ℕ
+extra_bytes n = replicate (n / 255) 255 ++ [ n % 255 ]
+
+abbrev pub literal_part : List ℕ → ℕ → List ℕ
+literal_part xs low =
+    let n = length xs in
+    cond (ltb n 15) ((n * 16 + low) ∷ xs) ((240 + low) ∷ (extra_bytes (n - 15) ++ xs))
+
+abbrev pub Encodes : List ℕ → List ℕ → Type 0
+Encodes xs bytes = (limit : ℕ) → length xs ≤ limit → decompress bytes limit ≡ Some xs
+
+-- Split a match length between the token nibble and any extension.
+abbrev pub low_code : ℕ → ℕ
+low_code count = cond (ltb count 19) (count - 4) 15
+
+abbrev pub match_bytes : ℕ → ℕ → List ℕ
+match_bytes count distance =
+    (distance % 256) ∷ (distance / 256) ∷ cond (ltb count 19) [] (extra_bytes (count - 19))
+
+-- A prefix can be followed by any well-formed suffix. Its output is the history
+-- of the decoder when it reaches the suffix. The proof quantifies over all
+-- sufficient amounts of fuel, independently of the selected matches.
+abbrev pub Finishes : (limit : ℕ) (code history answer : List ℕ) → Type 0
+Finishes limit code history answer =
+    (fuel : ℕ) → length code ≤ fuel → block fuel limit code history ≡ Some answer
+
+abbrev pub Prefix : (xs bytes : List ℕ) → Type 0
+Prefix xs bytes =
+    (limit : ℕ) (tail answer : List ℕ) → length xs ≤ limit →
+      Finishes limit tail xs answer → Finishes limit (bytes ++ tail) [] answer
